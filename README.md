@@ -79,7 +79,7 @@ Two layers exist side by side, deliberately:
 | Azure | **GCP**: Cloud Storage, BigQuery, Cloud Functions, Cloud Scheduler |
 | Python | Python 3.12/3.13 |
 | API | Elexon BMRS Insights API (`data.elexon.co.uk`) — no API key required |
-| Airflow | Apache Airflow 3.0.2, local-only via Docker Compose (see rationale above) |
+| Airflow | Apache Airflow 3.0.2, local-only via Docker Compose |
 
 ---
 
