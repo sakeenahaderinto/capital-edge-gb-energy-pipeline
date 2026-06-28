@@ -1,0 +1,13 @@
+# cloud_function/requirements.txt
+#
+# Dependencies for the deployed Cloud Function runtime specifically.
+# Deliberately separate from the repo's top-level requirements.txt
+# (local dev / Airflow), since Cloud Functions installs ONLY what's
+# listed in this file at deploy time — anything missing here will
+# fail at runtime in the cloud even if it works locally.
+
+functions-framework>=3.5,<4
+flask>=3.0,<4
+requests>=2.31,<3
+google-cloud-storage>=2.16,<3
+google-cloud-bigquery>=3.20,<4

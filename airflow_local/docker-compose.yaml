@@ -1,0 +1,196 @@
+# airflow_local/docker-compose.yaml
+#
+# A deliberately SIMPLIFIED local Airflow setup for demonstration
+# purposes — see the DAG file's docstring for why this exists
+# alongside (not instead of) the Cloud Function production path.
+#
+# This uses LocalExecutor with a single Airflow container + one
+# Postgres container, rather than Apache's official CeleryExecutor
+# quickstart (which adds Redis, a separate worker, and a triggerer —
+# appropriate for production-scale parallelism, overkill for proving
+# out a 6-task linear DAG on one laptop).
+#
+# Setup (first time only):
+#   1. Make sure GOOGLE_APPLICATION_CREDENTIALS in your repo-root .env
+#      points to a real service account key file that exists on disk.
+#   2. From the airflow_local/ directory:
+#        echo "AIRFLOW_UID=$(id -u)" > .env
+#      (Linux/macOS — lets the container write logs as your user
+#      instead of root. Skip this on Windows; you'll just see a
+#      harmless warning.)
+#   3. docker compose up airflow-init
+#   4. docker compose up
+#   5. Watch the airflow-webserver container's logs for a line
+#      containing the auto-generated password for user "airflow"
+#      (SimpleAuthManager generates and prints this on first startup —
+#      there is no fixed default password). See README.md for the
+#      exact command to find it.
+#   6. Open http://localhost:8080 and log in with username "airflow"
+#      and the password from step 5.
+#   7. Find "gb_energy_pipeline" in the DAGs list, unpause it, and
+#      trigger a manual run (▶ button) to see it execute end to end.
+#
+# To stop:        docker compose down
+# To wipe clean:  docker compose down --volumes --remove-orphans
+
+x-airflow-common:
+  &airflow-common
+  image: apache/airflow:3.0.2-python3.12
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    # CRITICAL in Airflow 3.x's split architecture: every task runs as
+    # a subprocess that talks back to the API server over HTTP to
+    # report its own status (start, success, failure). The default
+    # value of this setting is http://localhost:8080/execution/ — but
+    # "localhost" inside the scheduler/task container is that
+    # container's OWN loopback interface, not the separate
+    # airflow-webserver container where the API server actually runs.
+    # Without this override, every single task fails identically with
+    # httpcore.ConnectError: [Errno 111] Connection refused, regardless
+    # of whether the DAG logic itself is correct — exactly the failure
+    # hit here. "airflow-webserver" below is the Docker Compose service
+    # name, which Docker's internal DNS resolves to the right container.
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: 'http://airflow-webserver:8080/execution/'
+    AIRFLOW__API__SECRET_KEY: 'capitaledge-local-demo-only-not-for-production'
+    AIRFLOW__API_AUTH__JWT_SECRET: 'capitaledge-local-demo-only-not-for-production'
+    # Airflow 3.x's default auth manager. The earlier attempt at this
+    # used the wrong module path (airflow.auth.managers... instead of
+    # airflow.api_fastapi.auth.managers...) and wrongly tried to
+    # pre-seed a literal password file — confirmed against Airflow's
+    # own docs and a working 3.0.2-pinned example that the correct
+    # mechanism is: list users + their role via
+    # simple_auth_manager_users, and Airflow itself AUTO-GENERATES a
+    # password for each on first startup, printing it to the webserver
+    # container's logs and saving it to
+    # simple_auth_manager_passwords_file. There is nothing to
+    # pre-create — see the README for how to retrieve the generated
+    # password after first startup.
+    AIRFLOW__CORE__AUTH_MANAGER: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_USERS: 'airflow:admin'
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_PASSWORDS_FILE: /opt/airflow/simple_auth_manager_passwords.json.generated
+    # PYTHONPATH so `from pipeline import ...` resolves inside the
+    # container the same way PYTHONPATH=. does when running scripts
+    # locally — the repo root is mounted to /opt/airflow/project below.
+    PYTHONPATH: /opt/airflow/project
+    # Quick-and-easy way to get the pipeline's own dependencies into
+    # the Airflow container without building a custom image. Fine for
+    # a capstone demo; a real deployment would build a custom image
+    # instead (installing requirements at every container start is
+    # slow and explicitly discouraged by Airflow's own docs for
+    # anything beyond quick local checks).
+    _PIP_ADDITIONAL_REQUIREMENTS: 'requests google-cloud-storage google-cloud-bigquery'
+    # Pass the GCP env vars straight through from the shell that runs
+    # `docker compose up` — i.e. whatever your repo-root .env set via
+    # `source .env` before this command was run.
+    GOOGLE_APPLICATION_CREDENTIALS: /opt/airflow/gcp-key.json
+    GCP_PROJECT_ID: ${GCP_PROJECT_ID}
+    BRONZE_BUCKET: ${BRONZE_BUCKET}
+    BQ_DATASET: ${BQ_DATASET}
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - airflow-logs:/opt/airflow/logs
+    # Mount the repo root (one level up) so `pipeline/` and `sql/` are
+    # importable/readable inside the container — this is what makes
+    # the DAG call the SAME pipeline/ code as everything else, rather
+    # than a copy of it.
+    - ../:/opt/airflow/project
+    # Mount the real service account key file from the host into the
+    # container at the fixed path referenced by
+    # GOOGLE_APPLICATION_CREDENTIALS above. ${GOOGLE_APPLICATION_CREDENTIALS}
+    # comes from your shell environment (sourced from the repo-root
+    # .env before running docker compose).
+    - ${GOOGLE_APPLICATION_CREDENTIALS}:/opt/airflow/gcp-key.json:ro
+  depends_on:
+    &airflow-common-depends-on
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:13
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-db-volume:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 5s
+    restart: always
+
+  airflow-init:
+    <<: *airflow-common
+    # Runs as root (0:0), NOT "${AIRFLOW_UID:-50000}:0" like the other
+    # services. The original setup ran airflow-init with a UID that
+    # had no corresponding username inside the container's
+    # /etc/passwd, which crashed Airflow's getpass.getuser() call
+    # before db migrate even finished. Running init as root sidesteps
+    # this entirely, since root (UID 0) always resolves to a real
+    # username. The other long-running services still use AIRFLOW_UID
+    # for proper file-ownership behavior on mounted volumes.
+    user: "0:0"
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+    environment:
+      <<: *airflow-common-env
+
+  airflow-webserver:
+    <<: *airflow-common
+    user: "${AIRFLOW_UID:-50000}:0"
+    command: api-server
+    ports:
+      - "8080:8080"
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    restart: always
+
+  airflow-scheduler:
+    <<: *airflow-common
+    user: "${AIRFLOW_UID:-50000}:0"
+    command: scheduler
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: always
+
+  airflow-dag-processor:
+    <<: *airflow-common
+    user: "${AIRFLOW_UID:-50000}:0"
+    command: dag-processor
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: always
+
+  airflow-triggerer:
+    <<: *airflow-common
+    user: "${AIRFLOW_UID:-50000}:0"
+    command: triggerer
+    depends_on:
+      <<: *airflow-common-depends-on
+      airflow-init:
+        condition: service_completed_successfully
+    restart: always
+
+volumes:
+  postgres-db-volume:
+  airflow-logs:
