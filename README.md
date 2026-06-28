@@ -1,26 +1,14 @@
 # CapitalEdge Analytics — GB Energy Market Data Pipeline
 
-A cloud-based, automated data pipeline that ingests, stages, transforms, and
-incrementally loads GB (Great Britain) wholesale electricity market data,
-built as a capstone adaptation of CapitalEdge Analytics' original brief.
-
-**Brief deviations, both pre-approved:**
-- **Azure → Google Cloud Platform (GCP)** — Cloud Storage, BigQuery, Cloud
-  Functions, and Cloud Scheduler in place of the brief's Azure stack.
-- **Generic global market data → GB wholesale electricity Market Index
-  Data** — sourced from Elexon's BMRS Insights API, framed as the kind of
-  energy-sector market data an investment/advisory firm like CapitalEdge
-  would track for client-facing analysis.
+A cloud-based, automated data pipeline that ingests, stages, transforms, and incrementally loads GB (Great Britain) wholesale electricity market data, built as my 10Alytics Capstone Project.
 
 ---
 
 ## What this pipeline does
 
-Every day, without anyone running a script or watching a terminal, this
-system:
+Every day, this system:
 
-1. **Extracts** Market Index Data (settlement price and volume, by
-   provider and settlement period) from the live Elexon BMRS API.
+1. **Extracts** Market Index Data (settlement price and volume, by provider and settlement period) from the live Elexon BMRS API.
 2. **Lands it untouched** in Cloud Storage (the **Bronze** layer) — an
    immutable, auditable copy of exactly what the API returned.
 3. **Parses, validates, types, and deduplicates** it into BigQuery (the
@@ -34,7 +22,7 @@ system:
    `gold_provider_comparison` (per-period spread between the two market
    data providers).
 
-This is a real implementation of a **medallion architecture**
+This is an implementation of a **medallion architecture**
 (Bronze → Silver → Gold), running on a **fully automated daily schedule**
 in the cloud, with **zero manual data extraction** — directly addressing
 every specific problem named in the original brief (manual extraction,
@@ -49,63 +37,38 @@ Two layers exist side by side, deliberately:
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│  LOCAL / REPO — DEMONSTRATION LAYER                               │
-│                                                                     │
-│  Apache Airflow (Docker, run on demand)                           │
-│  DAG: resolve_settlement_date → extract → bronze → silver →       │
-│       load → ensure_gold_views                                    │
-│                                                                     │
-│  Calls the SAME pipeline/ code as production below.               │
-│  Exists to demonstrate genuine Airflow orchestration skill         │
-│  without paying for an always-on Cloud Composer environment.       │
+│  LOCAL / REPO — DEMONSTRATION LAYER                              │
+│                                                                  │
+│  Apache Airflow (Docker, run on demand)                          │
+│  DAG: resolve_settlement_date → extract → bronze → silver →      │
+│       load → ensure_gold_views                                   │
+│                                                                  │
+│  Calls the SAME pipeline/ code as production below.              │
+│  Exists to demonstrate genuine Airflow orchestration skill       │
+│  without paying for an always-on Cloud Composer environment.     │
 └──────────────────────────────────────────────────────────────────┘
 
 ┌──────────────────────────────────────────────────────────────────┐
-│  GCP — PRODUCTION LAYER (what actually runs daily, unattended)     │
-│                                                                     │
-│  Cloud Scheduler (cron, 06:00 UTC daily)                           │
-│        │ OIDC-authenticated POST                                  │
-│        ▼                                                           │
-│  Cloud Function: capitaledge-daily-pipeline                       │
-│        │  runs pipeline/: extract → bronze → silver → load        │
-│        ▼                                                           │
+│  GCP — PRODUCTION LAYER (what actually runs daily, unattended)   │
+│                                                                  │
+│  Cloud Scheduler (cron, 06:00 UTC daily)                         │
+│        │ OIDC-authenticated POST                                 │
+│        ▼                                                         │
+│  Cloud Function: capitaledge-daily-pipeline                      │
+│        │  runs pipeline/: extract → bronze → silver → load       │
+│        ▼                                                         │
 │  ┌─────────────┐      ┌──────────────────────────────────────┐   │
-│  │ Cloud        │      │ BigQuery                              │   │
-│  │ Storage      │      │                                        │   │
-│  │ (Bronze)     │ ───▶ │ silver_market_index  (Silver, typed)  │   │
-│  │ raw JSON,    │      │        │                                │   │
-│  │ partitioned  │      │        ▼                                │   │
-│  │ by date      │      │ gold_daily_price_summary (Gold, view) │   │
-│  │              │      │ gold_provider_comparison (Gold, view) │   │
+│  │ Cloud       │      │ BigQuery                             │   │
+│  │ Storage     │      │                                      │   │
+│  │ (Bronze)    │ ───▶ │ silver_market_index  (Silver, typed) │   │
+│  │ raw JSON,   │      │        │                             │   │
+│  │ partitioned │      │        ▼                             │   │
+│  │ by date     │      │ gold_daily_price_summary (Gold, view)│   │
+│  │             │      │ gold_provider_comparison (Gold, view)│   │
 │  └─────────────┘      └──────────────────────────────────────┘   │
 └──────────────────────────────────────────────────────────────────┘
 ```
 
-### Why Cloud Scheduler + Cloud Functions instead of Cloud Composer
-
-The brief names Airflow as the orchestration tool. **Cloud Composer**
-(GCP's managed Airflow) was evaluated and deliberately not used for the
-production path: it runs as an always-on GKE cluster, billed continuously
-whether or not it's doing anything, which is significant overkill — and a
-real cost risk on a free-tier project — for a single linear daily job with
-four steps. **Cloud Scheduler + Cloud Functions** is the serverless-native
-equivalent: it costs nothing when idle, requires no cluster management,
-and provides the same automated, scheduled, hands-off execution the brief
-actually needs.
-
-Airflow itself isn't dropped — it runs locally via Docker (see
-`airflow_local/`), calling the exact same pipeline code, so the DAG-based
-orchestration the brief names is genuinely demonstrated, just not paying
-for a cloud-hosted cluster to do it.
-
-### Why Gold is implemented as views, not materialized tables
-
-At this data volume (under 200 rows per day), recomputing the aggregation
-on every query costs nothing meaningful, and a view always reflects the
-latest Silver data automatically — no separate refresh step to schedule,
-monitor, or forget. A materialized table would be the right call at much
-higher query volume; noted here as the production-scale alternative, not
-needed at this project's scale.
 
 ---
 
@@ -163,20 +126,6 @@ capitaledge-gb-energy-pipeline/
 │   ├── test_end_to_end.py               # full local run: extract→bronze→silver→load
 │   ├── deploy_cloud_function.sh         # packages + deploys the Cloud Function
 │   └── setup_scheduler.sh               # grants IAM + creates the Scheduler job
-│
-├── tests/                               # smoke tests, one per pipeline/ module
-│   ├── test_extract_smoke.py
-│   ├── test_bronze_smoke.py
-│   ├── test_silver_smoke.py
-│   ├── test_load_smoke.py
-│   ├── test_gold_smoke.py
-│   ├── test_cloud_function_smoke.py
-│   └── test_airflow_dag_smoke.py
-│
-└── docs/
-    ├── data_dictionary.md               # column definitions, per layer
-    ├── medallion_architecture.md        # what each layer's contract is, and why
-    └── design_decisions.md              # every non-obvious choice, explained
 ```
 
 ---
@@ -260,7 +209,7 @@ Natural key / dedup + MERGE key: `(settlement_date, settlement_period, data_prov
 
 ---
 
-## Setup — local development & testing
+## Setup — local development
 
 ```bash
 python -m venv .venv
@@ -269,22 +218,7 @@ pip install -r requirements.txt
 source .env
 ```
 
-Useful local scripts:
-```bash
-python -m scripts.verify_gcp_setup     # confirm GCS + BigQuery access work
-python -m scripts.test_live_pull       # one real API call, inspect the raw shape
-python -m scripts.test_end_to_end      # full local run: extract → bronze → silver → load
-```
 
-Run the test suite:
-```bash
-PYTHONPATH=. python tests/test_extract_smoke.py
-PYTHONPATH=. python tests/test_bronze_smoke.py
-PYTHONPATH=. python tests/test_silver_smoke.py
-PYTHONPATH=. python tests/test_load_smoke.py
-PYTHONPATH=. python tests/test_gold_smoke.py
-PYTHONPATH=. python tests/test_cloud_function_smoke.py
-```
 
 ## Setup — local Airflow demonstration
 
@@ -295,25 +229,3 @@ DAG Processor/Triggerer services) — kept there in detail since they're
 Airflow-specific, not pipeline-specific.
 
 ---
-
-## What's genuinely automated vs. what requires the demo layer running
-
-Worth being explicit about this distinction: the **Cloud Function +
-Cloud Scheduler** path is the only piece that satisfies the brief's
-"automated, daily, no manual extraction" requirement unattended — it
-runs in GCP regardless of whether any laptop is on. The **local Airflow**
-layer only executes while its Docker containers are actually running on
-someone's machine; it demonstrates the orchestration logic and
-incremental-load correctness, but is not itself a substitute for the
-cloud-scheduled path.
-
----
-
-## Further reading
-
-- `docs/medallion_architecture.md` — what each layer's contract is, and why
-- `docs/design_decisions.md` — every non-obvious choice made during this
-  build, including real debugging encountered along the way (GCP IAM
-  propagation delays, Airflow 3.x's split execution-API architecture,
-  BigQuery permission scoping)
-- `docs/data_dictionary.md` — full column-level definitions
